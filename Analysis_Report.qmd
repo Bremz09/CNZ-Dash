@@ -1,0 +1,802 @@
+---
+title: "CNZ Bike Handling Analysis"
+date: today
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    code-fold: true
+    tbl-cap-location: bottom
+    grid:
+      body-width: 1200px
+      margin-width: 200px
+execute:
+  echo: false
+  warning: false
+jupyter: python3
+---
+
+```{=html}
+<style>
+caption {
+  caption-side: bottom;
+  text-align: left;
+}
+.quarto-float-tbl figcaption,
+.quarto-tbl-caption {
+  text-align: left;
+}
+</style>
+```
+
+
+```{python}
+import pandas as pd
+import plotly.express as px
+import numpy as np
+import warnings
+warnings.filterwarnings("ignore")
+
+df = pd.read_excel("MasterEnduroBlackLine.xlsx")
+df_filtered = (
+    df[(df["Intent"] == "Black")]
+    .copy()
+    .dropna(subset=["Trail", "Overall"])
+)
+df_filtered["HT Angle (cat)"] = df_filtered["HT Angle"].astype(str)
+```
+
+
+
+## Overview
+
+This document presents findings from the bike handling testing conducted between late 2025 and early 2026. Ratings between 1 and 5 were provided by riders over five categories:
+
+- **Overall**: Overall rating
+
+- **Handling respone**: 1 = slow/heavy, 5 = fast/light 
+
+- **Holding black line**: 1 = poor, 5 = good
+
+- **Stiffness feel**: 1 = noodle, 5 = stiff
+
+- **Cornering transition stability**: 1 = comes off the line, 5 = holds well 
+
+These rating were to be provided **relative to each riders current Avanti bike** which was assumed to be rated 3 for all of the above.
+
+For this analysis, only endurance riders (`{python} ', '.join(sorted(df_filtered['Athlete'].dropna().unique()))`) were considered, and only runs where the intent was to ride the black line (as opposed to a TP line which made up `{python} len(df[df['Intent'] == 'TP'])` out of `{python} len(df_filtered) + len(df[df['Intent'] == 'TP'])` runs) were included. Of these `{python} len(df_filtered)` runs, `{python} len(df_filtered[df_filtered["File Name"].notna()])` had a video associated with them, from which we could extract the following metrics using computer vision:
+
+- **Average distance**: The average distance from the black line across the course of the run, in metres.
+
+- **Standard Deviation about the mean**: This measures the amount of variation about the mean - a lower value indicating higher stability.
+
+- **Standard Deviation about the black line**: Similar to above but measured about the black line rather than the mean position.
+
+The main geometric properties being investigated were:
+
+- **Head tube angle**: The angle of the head tube, in degrees.
+
+- **Trail**: The trail of the fork, in millimetres.
+
+- **Front Centre**: The distance from the bottom bracket to the front axle, in millimetres???.
+
+It is important to first try to interpret the ratings provided by the riders.
+
+## Interpretation of athlete ratings
+
+The figures below are interactive. Double click/click on a legend item to isolate/remove it. 
+
+The figures below examine the relationship between Overall rating and the sub-ratings across all athletes, and then for the two sub-ratings that appear to have the weakest relationship with the overall rating (Handling Response and Stiffness Feel) we look at how those ratings relate to the overall rating for each athlete individually.
+
+```{python}
+#| label: fig-subratings
+#| fig-cap: "Overall rating vs sub-ratings across all athletes, coloured by sub-rating category with OLS trendlines."
+import plotly.graph_objects as go
+
+sub_ratings = ["Handling Response", "Holding Black Line", "Stiffness Feel", "Cornering Transition Stability"]
+
+df_melt = df_filtered.melt(
+    id_vars=["Overall"],
+    value_vars=sub_ratings,
+    var_name="Sub-rating",
+    value_name="Score"
+).dropna(subset=["Overall", "Score"])
+
+fig = px.scatter(
+    df_melt, x="Score", y="Overall", color="Sub-rating",
+    trendline="ols",
+    title="Overall Rating vs Sub-ratings",
+    labels={"Score": "Sub-rating Score", "Overall": "Overall Rating"},
+    category_orders={"Sub-rating": sub_ratings}
+)
+fig.update_xaxes(tickmode="linear", dtick=1)
+fig.show()
+```
+
+```{python}
+#| label: tbl-correlations
+#| tbl-cap: "Pearson correlation coefficients between each sub-rating and Overall rating."
+from scipy import stats
+
+corr_rows = []
+for col in sub_ratings:
+    pair = df_filtered[["Overall", col]].dropna()
+    r, p = stats.pearsonr(pair["Overall"], pair[col])
+    corr_rows.append({
+        "Sub-rating": col,
+        "Pearson r": round(r, 3),
+        "p-value": round(p, 4),
+        "n": len(pair)
+    })
+
+df_corr = pd.DataFrame(corr_rows)
+df_corr.style \
+    .format({"Pearson r": "{:.3f}", "p-value": "{:.4f}"}) \
+    .background_gradient(subset=["Pearson r"], cmap="RdYlGn", vmin=-1, vmax=1)
+```
+
+@fig-subratings shows that "Holding Black Line" and "Cornering Transition Stability" correlate reasonably well with the overall rating. The other two ratings are more dependent on what the individual riders **like to feel**. 
+
+```{python}
+#| label: fig-handling-response
+#| fig-cap: "Overall rating vs Handling Response, coloured by athlete."
+fig_hr = px.scatter(
+    df_filtered.dropna(subset=["Handling Response"]),
+    x="Handling Response", y="Overall", color="Athlete",
+    trendline="ols",
+    title="Overall vs Handling Response (by Athlete)",
+    labels={"Handling Response": "Handling Response", "Overall": "Overall Rating"}
+)
+fig_hr.update_xaxes(tickmode="linear", dtick=1)
+fig_hr.show()
+```
+
+```{python}
+#| label: fig-stiffness-feel
+#| fig-cap: "Overall rating vs Stiffness Feel, coloured by athlete."
+fig_sf = px.scatter(
+    df_filtered.dropna(subset=["Stiffness Feel"]),
+    x="Stiffness Feel", y="Overall", color="Athlete",
+    trendline="ols",
+    title="Overall vs Stiffness Feel (by Athlete)",
+    labels={"Stiffness Feel": "Stiffness Feel", "Overall": "Overall Rating"}
+)
+fig_sf.update_xaxes(tickmode="linear", dtick=1)
+fig_sf.show()
+```
+
+Obviously there is a high degree of mulitcollinearity between the sub-ratings and the overall rating. However, @fig-handling-response and @fig-stiffness-feel show how riders overall opinions can either be quite dependent on, or fairly agnostic towards, these characteristics. It is important to note that Keegan and Gatey both only did one session of four configurations each.
+
+### Multiple Linear Regression — Overall from Sub-ratings (per Athlete)
+
+The following equations were fitted using ordinary least squares for each athlete individually, with **Overall** as the response and all four sub-ratings as predictors. Coefficients that could not be estimated (e.g. because the athlete gave identical scores across all runs for a predictor) are marked `n/a`.
+
+```{python}
+#| label: tbl-mlr-equations
+#| tbl-cap: "Per-athlete OLS regression: Overall ~ sub-ratings."
+import statsmodels.api as sm
+from IPython.display import display, Markdown
+
+sub_ratings = ["Handling Response", "Holding Black Line", "Stiffness Feel", "Cornering Transition Stability"]
+short = {
+    "Handling Response":             "HR",
+    "Holding Black Line":            "HBL",
+    "Stiffness Feel":                "SF",
+    "Cornering Transition Stability":"CTS",
+}
+
+eq_rows = []
+for athlete, grp in df_filtered.groupby("Athlete"):
+    cols = ["Overall"] + sub_ratings
+    sub = grp[cols].dropna()
+
+    if len(sub) < 2:
+        eq_rows.append({"Athlete": athlete, "Equation": "Insufficient data", "R²": "—", "n": len(sub)})
+        continue
+
+    y = sub["Overall"]
+    X = sub[sub_ratings]
+
+    # Drop zero-variance predictors (constant columns)
+    valid_cols = [c for c in sub_ratings if X[c].nunique() > 1]
+    X_valid = X[valid_cols]
+
+    if X_valid.empty:
+        eq_rows.append({"Athlete": athlete, "Equation": "All predictors constant", "R²": "—", "n": len(sub)})
+        continue
+
+    X_ols = sm.add_constant(X_valid, has_constant="add")
+    model = sm.OLS(y, X_ols).fit()
+
+    intercept = model.params.get("const", 0)
+    terms = [f"{model.params[c]:+.3f}·{short[c]}" for c in valid_cols]
+    # Mark dropped predictors
+    dropped = [c for c in sub_ratings if c not in valid_cols]
+    for c in dropped:
+        terms.append(f"n/a·{short[c]}")
+
+    eq = f"Overall = {intercept:.3f} " + " ".join(terms)
+    r2 = round(model.rsquared, 3)
+    eq_rows.append({"Athlete": athlete, "Equation": eq, "R²": r2, "n": len(sub)})
+
+df_eq = pd.DataFrame(eq_rows)
+df_eq.style.set_properties(subset=["Equation"], **{"text-align": "left"})
+```
+
+It's probably not worth putting much stock in Keegan or Gatey's ratings due to the lack of data. It is interesting to compare Tom and Campbell. Tom's overall impression of the bike seems most affected by the stiffness feel, whereas Campbell seems to care most about the handling response. On the other hand, those factors had very little influence on Bryony and her overall rating was affected mainly by the ability to hold the black line and the cornering transition stability. 
+
+Now let's compare the athlete ratings to the objective metrics extracted from the videos.
+
+## Ratings vs Objective Metrics
+
+The following correlation matrices show the Pearson correlation coefficients between the athlete ratings and the measures extracted from video, both across all athletes and per athlete. Cells are coloured by correlation strength, with the r-value on the top line and p-value on the bottom line of each cell. AG and KH have been removed from the per-athlete matrices due to lack of data.
+
+```{python}
+#| label: fig-corr-matrix
+#| fig-cap: "Pearson correlation matrix between objective video metrics (rows) and athlete ratings (columns). Colour indicates correlation strength; cells show r (top) and p-value (bottom)."
+from scipy import stats
+import plotly.graph_objects as go
+
+metric_cols  = ["Avg Position", "Std Dev about Mean", "Std Dev about 0 (RMS)"]
+rating_cols  = ["Overall", "Handling Response","Holding Black Line", "Stiffness Feel", "Cornering Transition Stability"]
+
+# Build matrices
+r_mat = np.full((len(metric_cols), len(rating_cols)), np.nan)
+p_mat = np.full((len(metric_cols), len(rating_cols)), np.nan)
+
+for i, m in enumerate(metric_cols):
+    for j, r in enumerate(rating_cols):
+        pair = df_filtered[[m, r]].dropna()
+        if len(pair) >= 3:
+            rv, pv = stats.pearsonr(pair[m], pair[r])
+            r_mat[i, j] = round(rv, 3)
+            p_mat[i, j] = round(pv, 4)
+
+# Annotation text: r on top line, p below
+annot = [
+    [f"r = {r_mat[i,j]:.3f}<br>p = {p_mat[i,j]:.4f}" if not np.isnan(r_mat[i,j]) else "n/a"
+     for j in range(len(rating_cols))]
+    for i in range(len(metric_cols))
+]
+
+fig_cm = go.Figure(go.Heatmap(
+    z=r_mat,
+    x=rating_cols,
+    y=metric_cols,
+    text=annot,
+    texttemplate="%{text}",
+    colorscale="RdYlGn",
+    zmid=0,
+    zmin=-1,
+    zmax=1,
+    colorbar=dict(title="Pearson r"),
+))
+
+fig_cm.update_layout(
+    title="Correlation Matrix: Objective Metrics vs Athlete Ratings",
+    xaxis_title="Athlete Rating",
+    yaxis_title="Objective Metric",
+    yaxis=dict(autorange="reversed"),
+    height=350,
+)
+fig_cm.show()
+```
+
+```{python}
+#| label: fig-corr-matrix-per-athlete
+#| fig-cap: "Per-athlete Pearson correlation matrices between objective video metrics (rows) and athlete ratings (columns). AG and KH have been removed due to lack of data."
+from scipy import stats
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+metric_cols = ["Avg Position", "Std Dev about Mean", "Std Dev about 0 (RMS)"]
+rating_cols = ["Overall", "Handling Response", "Holding Black Line", "Stiffness Feel", "Cornering Transition Stability"]
+
+athletes = [a for a in sorted(df_filtered["Athlete"].dropna().unique()) if a not in ("AG", "KH")]
+n_athletes = len(athletes)
+ncols = 1
+nrows = n_athletes
+
+fig_pa = make_subplots(
+    rows=nrows, cols=ncols,
+    subplot_titles=athletes,
+    vertical_spacing=0.08,
+)
+
+for idx, athlete in enumerate(athletes):
+    row = idx + 1
+    col = 1
+
+    sub = df_filtered[df_filtered["Athlete"] == athlete]
+
+    r_mat = np.full((len(metric_cols), len(rating_cols)), np.nan)
+    p_mat = np.full((len(metric_cols), len(rating_cols)), np.nan)
+
+    for i, m in enumerate(metric_cols):
+        for j, r in enumerate(rating_cols):
+            pair = sub[[m, r]].dropna()
+            if len(pair) >= 3:
+                rv, pv = stats.pearsonr(pair[m], pair[r])
+                r_mat[i, j] = round(rv, 3)
+                p_mat[i, j] = round(pv, 4)
+
+    annot = [
+        [f"r={r_mat[i,j]:.2f}<br>p={p_mat[i,j]:.3f}" if not np.isnan(r_mat[i,j]) else "n/a"
+         for j in range(len(rating_cols))]
+        for i in range(len(metric_cols))
+    ]
+
+    fig_pa.add_trace(
+        go.Heatmap(
+            z=r_mat,
+            x=rating_cols,
+            y=metric_cols,
+            text=annot,
+            texttemplate="%{text}",
+            colorscale="RdYlGn",
+            zmid=0,
+            zmin=-1,
+            zmax=1,
+            showscale=(idx == 0),
+            colorbar=dict(title="r", len=0.4, y=0.8) if idx == 0 else None,
+        ),
+        row=row, col=col,
+    )
+
+    # Reverse y-axis for each subplot
+    fig_pa.update_yaxes(autorange="reversed", row=row, col=col)
+
+fig_pa.update_layout(
+    title=dict(
+        text="Per-Athlete Correlation Matrix:<br>Objective Metrics vs Athlete Ratings",
+        y=0.98,
+    ),
+    margin=dict(t=100),
+    height=320 * nrows,
+)
+fig_pa.show()
+```
+
+There isn't much here. The one potentially interesting relationship is between Cornering Transition Stability and the standard deviation of position about the mean, which was reasonably strong and negative for Bryony only (CS and TS actually had a positive relationship, so the setups they tended to rate higher for Cornering Transitions Stability actually had greater variability about the mean). This shows Bryony was able to subjectively identify the transition stability leading to a smoother ride with some accuracy. The rest of the relationships are weak and largely not significant. This leads to a few possible conclusions; 
+
+1. The riders aren't able to match their feeling to the real world. 
+
+2. The attempt to quantitatively measure these feelings is inappropriate.
+
+3. The metrics from the video are inaccurate. 
+
+4. The metrics from the video are accurate but don't fully capture the intricacies of the bike which the riders are responding to.
+
+I suspect it is a combination of a few or all of the above. We can however simply proceed by examing both how geometry affects the ratings, and how it affects the video metrics, without necessarily expecting a strong relationship between the two.
+
+## Ratings vs Geometry
+
+The following correlation matrices show the Pearson correlation coefficients between the athlete ratings and the select geometry parameters, both across all athletes and per athlete. Cells are coloured by correlation strength, with the r-value on the top line and p-value on the bottom line of each cell. AG and KH have been removed from the per-athlete matrices due to lack of data.
+
+```{python}
+#| label: fig-geom-ratings-overall
+#| fig-cap: "Pearson correlation matrix between geometry parameters (rows) and athlete ratings (columns) — all athletes."
+from scipy import stats
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+geom_cols   = ["HT Angle", "Trail", "Rake Horiz", "FC (mm)"]
+rating_cols = ["Overall", "Holding Black Line", "Stiffness Feel", "Cornering Transition Stability"]
+
+def make_corr_heatmap(data, title, showscale=True):
+    r_mat = np.full((len(geom_cols), len(rating_cols)), np.nan)
+    p_mat = np.full((len(geom_cols), len(rating_cols)), np.nan)
+    for i, g in enumerate(geom_cols):
+        for j, r in enumerate(rating_cols):
+            pair = data[[g, r]].dropna()
+            if len(pair) >= 3:
+                rv, pv = stats.pearsonr(pair[g], pair[r])
+                r_mat[i, j] = round(rv, 3)
+                p_mat[i, j] = round(pv, 4)
+    annot = [
+        [f"r={r_mat[i,j]:.2f}<br>p={p_mat[i,j]:.3f}" if not np.isnan(r_mat[i,j]) else "n/a"
+         for j in range(len(rating_cols))]
+        for i in range(len(geom_cols))
+    ]
+    return go.Heatmap(
+        z=r_mat, x=rating_cols, y=geom_cols,
+        text=annot, texttemplate="%{text}",
+        colorscale="RdYlGn", zmid=0, zmin=-1, zmax=1,
+        showscale=showscale,
+        colorbar=dict(title="r") if showscale else None,
+    ), annot
+
+# Overall
+hm_all, _ = make_corr_heatmap(df_filtered, "All Athletes")
+fig_all = go.Figure(hm_all)
+fig_all.update_layout(
+    title="Geometry vs Ratings — All Athletes",
+    xaxis_title="Athlete Rating",
+    yaxis_title="Geometry",
+    yaxis=dict(autorange="reversed"),
+    height=350,
+)
+fig_all.show()
+```
+
+```{python}
+#| label: fig-geom-ratings-per-athlete
+#| fig-cap: "Per-athlete Pearson correlation matrices between geometry parameters (rows) and athlete ratings (columns)."
+athletes_geom = ["BB", "CS", "TS"]
+
+fig_geo = make_subplots(
+    rows=len(athletes_geom), cols=1,
+    subplot_titles=athletes_geom,
+    vertical_spacing=0.08,
+)
+
+for idx, athlete in enumerate(athletes_geom):
+    sub = df_filtered[df_filtered["Athlete"] == athlete]
+    hm, _ = make_corr_heatmap(sub, athlete, showscale=(idx == 0))
+    if idx == 0:
+        hm.colorbar.update(len=0.3, y=0.85)
+    fig_geo.add_trace(hm, row=idx + 1, col=1)
+    fig_geo.update_yaxes(autorange="reversed", row=idx + 1, col=1)
+
+fig_geo.update_layout(
+    title=dict(text="Geometry vs Ratings:<br>BB, CS & TS", y=0.98),
+    margin=dict(t=100),
+    height=320 * len(athletes_geom),
+)
+fig_geo.show()
+```
+
+```{python}
+#| label: tbl-mlr-geom-equations
+#| tbl-cap: "Per-athlete OLS regression: Overall ~ geometry parameters."
+import statsmodels.api as sm
+
+geom_cols   = ["HT Angle", "Trail", "Rake Horiz", "FC (mm)"]
+short_geom  = {"HT Angle": "HTA", "Trail": "Trl", "Rake Horiz": "Rake", "FC (mm)": "FC"}
+
+groups = {"All Athletes": df_filtered, "BB": df_filtered[df_filtered["Athlete"] == "BB"],
+          "CS": df_filtered[df_filtered["Athlete"] == "CS"], "TS": df_filtered[df_filtered["Athlete"] == "TS"],
+          "AG": df_filtered[df_filtered["Athlete"] == "AG"], "KH": df_filtered[df_filtered["Athlete"] == "KH"]}
+
+geom_eq_rows = []
+for label, data in groups.items():
+    cols = ["Overall"] + geom_cols
+    sub = data[cols].dropna()
+
+    if len(sub) < 2:
+        geom_eq_rows.append({"Athlete": label, "Equation": "Insufficient data", "R²": "—", "n": len(sub)})
+        continue
+
+    y = sub["Overall"]
+    X = sub[geom_cols]
+
+    valid_cols = [c for c in geom_cols if X[c].nunique() > 1]
+    X_valid = X[valid_cols]
+
+    if X_valid.empty:
+        geom_eq_rows.append({"Athlete": label, "Equation": "All predictors constant", "R²": "—", "n": len(sub)})
+        continue
+
+    X_ols = sm.add_constant(X_valid, has_constant="add")
+    model = sm.OLS(y, X_ols).fit()
+
+    intercept = model.params.get("const", 0)
+    terms = [f"{model.params[c]:+.3f}·{short_geom[c]}" for c in valid_cols]
+    dropped = [c for c in geom_cols if c not in valid_cols]
+    for c in dropped:
+        terms.append(f"n/a·{short_geom[c]}")
+
+    eq = f"Overall = {intercept:.3f} " + " ".join(terms)
+    r2 = round(model.rsquared, 3)
+    geom_eq_rows.append({"Athlete": label, "Equation": eq, "R²": r2, "n": len(sub)})
+
+df_geom_eq = pd.DataFrame(geom_eq_rows)
+df_geom_eq.style.set_properties(subset=["Equation"], **{"text-align": "left"})
+```
+
+Again, no real relationships stand out here.
+
+## Geometry vs Objective Metrics
+
+The following correlation matrices show the Pearson correlation coefficients between the specific bike geometry parameters and the objective metrics extracted from video, both across all athletes and per athlete. Cells are coloured by correlation strength, with the r-value on the top line and p-value on the bottom line of each cell. AG and KH have been removed from the per-athlete matrices due to lack of data.
+
+```{python}
+#| label: fig-geom-metrics-all
+#| fig-cap: "Pearson correlation matrix between geometry parameters (rows) and objective metrics (columns) — all athletes."
+from scipy import stats
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+geom_cols_m   = ["HT Angle", "Trail", "Rake Horiz", "FC (mm)"]
+metric_cols_m = ["Avg Position", "Std Dev about Mean", "Std Dev about 0 (RMS)"]
+
+def make_geom_metric_heatmap(data, showscale=True):
+    r_mat = np.full((len(geom_cols_m), len(metric_cols_m)), np.nan)
+    p_mat = np.full((len(geom_cols_m), len(metric_cols_m)), np.nan)
+    for i, g in enumerate(geom_cols_m):
+        for j, m in enumerate(metric_cols_m):
+            pair = data[[g, m]].dropna()
+            if len(pair) >= 3:
+                rv, pv = stats.pearsonr(pair[g], pair[m])
+                r_mat[i, j] = round(rv, 3)
+                p_mat[i, j] = round(pv, 4)
+    annot = [
+        [f"r={r_mat[i,j]:.2f}<br>p={p_mat[i,j]:.3f}" if not np.isnan(r_mat[i,j]) else "n/a"
+         for j in range(len(metric_cols_m))]
+        for i in range(len(geom_cols_m))
+    ]
+    return go.Heatmap(
+        z=r_mat, x=metric_cols_m, y=geom_cols_m,
+        text=annot, texttemplate="%{text}",
+        colorscale="RdYlGn", zmid=0, zmin=-1, zmax=1,
+        showscale=showscale,
+        colorbar=dict(title="r") if showscale else None,
+    )
+
+hm_all_m = make_geom_metric_heatmap(df_filtered)
+fig_all_m = go.Figure(hm_all_m)
+fig_all_m.update_layout(
+    title="Geometry vs Objective Metrics — All Athletes",
+    xaxis_title="Objective Metric",
+    yaxis_title="Geometry",
+    yaxis=dict(autorange="reversed"),
+    height=350,
+)
+fig_all_m.show()
+```
+
+```{python}
+#| label: fig-geom-metrics-per-athlete
+#| fig-cap: "Per-athlete Pearson correlation matrices between geometry parameters (rows) and objective metrics (columns) for BB, CS and TS."
+athletes_gm = ["BB", "CS", "TS"]
+
+fig_gm = make_subplots(
+    rows=len(athletes_gm), cols=1,
+    subplot_titles=athletes_gm,
+    vertical_spacing=0.08,
+)
+
+for idx, athlete in enumerate(athletes_gm):
+    sub = df_filtered[df_filtered["Athlete"] == athlete]
+    hm = make_geom_metric_heatmap(sub, showscale=(idx == 0))
+    if idx == 0:
+        hm.colorbar.update(len=0.3, y=0.85)
+    fig_gm.add_trace(hm, row=idx + 1, col=1)
+    fig_gm.update_yaxes(autorange="reversed", row=idx + 1, col=1)
+
+fig_gm.update_layout(
+    title=dict(text="Geometry vs Objective Metrics:<br>BB, CS & TS", y=0.98),
+    margin=dict(t=100),
+    height=320 * len(athletes_gm),
+)
+fig_gm.show()
+```
+
+```{python}
+#| label: tbl-mlr-geom-avg-position
+#| tbl-cap: "OLS regression: Avg Position ~ geometry parameters, per group."
+import statsmodels.api as sm
+
+geom_cols_r  = ["HT Angle", "Trail", "Rake Horiz", "FC (mm)"]
+short_geom_r = {"HT Angle": "HTA", "Trail": "Trl", "Rake Horiz": "Rake", "FC (mm)": "FC"}
+
+groups_m = {
+    "All Athletes": df_filtered,
+    "BB": df_filtered[df_filtered["Athlete"] == "BB"],
+    "CS": df_filtered[df_filtered["Athlete"] == "CS"],
+    "TS": df_filtered[df_filtered["Athlete"] == "TS"],
+    "AG": df_filtered[df_filtered["Athlete"] == "AG"],
+    "KH": df_filtered[df_filtered["Athlete"] == "KH"],
+}
+
+rows_ap = []
+for label, data in groups_m.items():
+    cols = ["Avg Position"] + geom_cols_r
+    sub = data[cols].dropna()
+    if len(sub) < 2:
+        rows_ap.append({"Group": label, "Equation": "Insufficient data", "R²": "—", "n": len(sub)})
+        continue
+    y = sub["Avg Position"]
+    X = sub[geom_cols_r]
+    valid_cols = [c for c in geom_cols_r if X[c].nunique() > 1]
+    X_valid = X[valid_cols]
+    if X_valid.empty:
+        rows_ap.append({"Group": label, "Equation": "All predictors constant", "R²": "—", "n": len(sub)})
+        continue
+    X_ols = sm.add_constant(X_valid, has_constant="add")
+    model = sm.OLS(y, X_ols).fit()
+    intercept = model.params.get("const", 0)
+    terms = [f"{model.params[c]:+.3f}·{short_geom_r[c]}" for c in valid_cols]
+    for c in [c for c in geom_cols_r if c not in valid_cols]:
+        terms.append(f"n/a·{short_geom_r[c]}")
+    eq = f"AvgPos = {intercept:.3f} " + " ".join(terms)
+    rows_ap.append({"Group": label, "Equation": eq, "R²": round(model.rsquared, 3), "n": len(sub)})
+
+df_ap = pd.DataFrame(rows_ap)
+df_ap.style.set_properties(subset=["Equation"], **{"text-align": "left"})
+```
+
+```{python}
+#| label: tbl-mlr-geom-std-mean
+#| tbl-cap: "OLS regression: Std Dev about Mean ~ geometry parameters, per group."
+rows_sd = []
+for label, data in groups_m.items():
+    cols = ["Std Dev about Mean"] + geom_cols_r
+    sub = data[cols].dropna()
+    if len(sub) < 2:
+        rows_sd.append({"Group": label, "Equation": "Insufficient data", "R²": "—", "n": len(sub)})
+        continue
+    y = sub["Std Dev about Mean"]
+    X = sub[geom_cols_r]
+    valid_cols = [c for c in geom_cols_r if X[c].nunique() > 1]
+    X_valid = X[valid_cols]
+    if X_valid.empty:
+        rows_sd.append({"Group": label, "Equation": "All predictors constant", "R²": "—", "n": len(sub)})
+        continue
+    X_ols = sm.add_constant(X_valid, has_constant="add")
+    model = sm.OLS(y, X_ols).fit()
+    intercept = model.params.get("const", 0)
+    terms = [f"{model.params[c]:+.3f}·{short_geom_r[c]}" for c in valid_cols]
+    for c in [c for c in geom_cols_r if c not in valid_cols]:
+        terms.append(f"n/a·{short_geom_r[c]}")
+    eq = f"StdMean = {intercept:.3f} " + " ".join(terms)
+    rows_sd.append({"Group": label, "Equation": eq, "R²": round(model.rsquared, 3), "n": len(sub)})
+
+df_sd = pd.DataFrame(rows_sd)
+df_sd.style.set_properties(subset=["Equation"], **{"text-align": "left"})
+```
+
+
+There are still no strong relationships here. The high degree of colinearity across all of the variables we are examining and the lack of linearity in the relationships makes it necessary to examine these data in a more granular way.
+
+## A Deeper Look
+
+Below are tables showing all **unique combinations** of (HT angle, Trail, Rake Horiz, FC) that were tested across all athletes, and then the top 5 unique combinations by **average** and **overall** top scores for **Overall rating**, **Avg Position** and **Std Dev about Mean** — for all athletes and per athlete. 
+
+The tables are interactive, allowing you to sort by column.
+
+```{python}
+#| label: tbl-deeper-look
+#| tbl-cap: "Top 5 unique geometry configurations by average and overall top scores for Overall rating, Avg Position and Std Dev about Mean — all athletes and per athlete."
+from IPython.display import display, Markdown, HTML
+from itables import show
+import itables.options as opt
+opt.classes = "display compact"
+opt.maxBytes = 0
+
+athlete_name_map = {
+    "AG": "Aaron Gate",
+    "BB": "Brony Botha",
+    "CS": "Campbell Stewart",
+    "KH": "Keegan Hornblow",
+    "TS": "Tom Sexton",
+}
+
+config_cols  = ["HT Angle", "Trail", "Rake Horiz", "FC (mm)"]
+target_cols  = {
+    "Overall":            "higher",   # higher is better
+    "Avg Position":       "lower",    # lower is better
+    "Std Dev about Mean": "lower",    # lower is better
+}
+
+def bin_rake(data):
+    """Return a copy of data with Rake Horiz binned to the nearest 0.5."""
+    data = data.copy()
+    # data["Rake Horiz"] = (data["Rake Horiz"] / 0.5).round() * 0.5
+    return data
+
+def bin_FC(data):
+    """Return a copy of data with FC (mm) binned to the nearest 0.5."""
+    data = data.copy()
+    # data["FC (mm)"] = (data["FC (mm)"] / 5).round() * 5
+    return data
+
+def top5_tables(data, group_label):
+    """Return styled DataFrames for the top-5 configurations for a given dataset."""
+    data = bin_rake(data)
+    data = bin_FC(data)
+    tables = {}
+    for target, direction in target_cols.items():
+        sub = data[config_cols + [target]].dropna()
+        if sub.empty:
+            continue
+
+        # --- average per unique configuration ---
+        avg_df = (
+            sub.groupby(config_cols)[target]
+            .agg(["mean", "count"])
+            .reset_index()
+            .rename(columns={"mean": f"Avg {target}", "count": "n"})
+        )
+        avg_df[f"Avg {target}"] = avg_df[f"Avg {target}"].round(3)
+        ascending = direction == "lower"
+        top5_avg = avg_df.sort_values(f"Avg {target}", ascending=ascending).head(5).reset_index(drop=True)
+
+        # --- overall best individual scores ---
+        top5_best = (
+            sub.sort_values(target, ascending=ascending)
+            .drop_duplicates(subset=config_cols)
+            .head(5)[config_cols + [target]]
+            .reset_index(drop=True)
+        )
+        top5_best[target] = top5_best[target].round(3)
+
+        tables[target] = (top5_avg, top5_best)
+    return tables
+
+
+def fmt_geom(df):
+    """Round geometry columns to display precision before passing to itables."""
+    df = df.copy()
+    for col, dec in [("HT Angle", 0), ("Trail", 0), ("Rake Horiz", 1), ("FC (mm)", 2)]:
+        if col in df.columns:
+            df[col] = df[col].round(dec)
+    return df
+
+def display_group(group_label, data):
+    data_binned = bin_rake(bin_FC(data.copy()))
+    all_configs = (
+        data_binned[config_cols + ["Overall", "Avg Position", "Std Dev about Mean"]]
+        .dropna(subset=config_cols)
+        .groupby(config_cols)
+        .agg(
+            Times_Tested=("Overall", "count"),
+            Avg_Overall=("Overall", lambda x: round(x.mean(), 2) if x.notna().any() else float("nan")),
+            Avg_Distance=("Avg Position", lambda x: round(x.mean(), 3) if x.notna().any() else float("nan")),
+            Avg_Std_Dev_Mean=("Std Dev about Mean", lambda x: round(x.mean(), 3) if x.notna().any() else float("nan")),
+        )
+        .reset_index()
+        .rename(columns={
+            "Times_Tested": "Times Tested",
+            "Avg_Overall": "Avg Overall Rating",
+            "Avg_Distance": "Avg Distance",
+            "Avg_Std_Dev_Mean": "Avg Std Dev about Mean",
+        })
+        .sort_values("Avg Overall Rating", ascending=False)
+        .reset_index(drop=True)
+    )
+    n_configs = len(all_configs)
+    display(Markdown(f"### {group_label}"))
+    display(Markdown(f"*Unique configurations tested: **{n_configs}***"))
+    display(Markdown("*All configurations:*"))
+    show(fmt_geom(all_configs), caption=f"{group_label} — all configurations", index=False)
+    tables = top5_tables(data, group_label)
+
+    for target, (top5_avg, top5_best) in tables.items():
+        direction_note = "(lower is better)" if target_cols[target] == "lower" else "(higher is better)"
+        display(Markdown(f"**{target}** {direction_note}"))
+
+        display(Markdown(f"*{group_label} Top 5 unique configurations by best individual score:*"))
+        show(fmt_geom(top5_best), caption=f"{target} — best individual", index=False)
+
+
+# All athletes
+display_group("All Athletes", df_filtered)
+display(HTML("<hr>"))
+
+# Per athlete
+for athlete in sorted(df_filtered["Athlete"].dropna().unique()):
+    full_name = athlete_name_map.get(athlete, athlete)
+    display_group(full_name, df_filtered[df_filtered["Athlete"] == athlete])
+    display(HTML("<hr>"))
+```
+
+## Summary
+
+The (74, 80, 16.7, 620ish) config was one that performed well in terms of rating and average distance to black line across all riders. It is interesting to note how AG and KH changed from ratings of 4.5 and 5 respectively for the (74, 80, 16.7, 620ish) config to rating of 1.5 and 1 for the  (74.0, 80.0, 16.3, 637) config - a large rating change due solely to this change in FC.
+
+While every rider rated the (74, 80, 16.7, 620ish) config highly and it tended to score well in terms of distance to black line, it tended to rank a little lower for the standard deviation about the mean. This may suggest that while this config allowed riders to get close to the black line on average, it may have been less stable in doing so. The question then becomes, whether the average distance or the stability of the ride to achieve this average distance is more important. 
+
+It is straight forward to quantify the affect of the average distance to the black line. In the case of this testing, the best performing config averaged 0.082m from the black line, while the worst was 0.408m (n=2 for both). This best performance would add around 0.45 seconds to a "perfect" TP performed completely on the black line in a time between 3:40 and 4:00. The worst performance would add around 2.2 seconds. This difference of around 1.7 seconds is obviously significant. 
+
+The affect of the stability of the ride is more difficult to quantify. Below is a comparison of two of Tom's rides. On the left is his best ride in terms of average distance to the black line; an average of 0.082m from the black line with a standard deviation about the average position of 0.0993m. On the right is Tom's "smoothest" ride with a standard deviation about the average position of 0.0752m but an average distance from the black line of 0.1083m. If we were to extrapolate, the difference in distance between these two rides over 4000m would be around 12.2m or about 0.75 seconds at 3:50 pace.
+
+Click thumbnail to watch video:
+
+<a href="https://www.youtube.com/watch?v=1h_A9c0v3kw" target="_blank">
+  <img src="https://img.youtube.com/vi/1h_A9c0v3kw/maxresdefault.jpg" alt="Click to watch video comparison" style="width:560px;height:315px;object-fit:cover;cursor:pointer;" />
+</a>
+
+If smoothness is considered more important than proximity to the black line, the (76, 64, 36ish, 640ish) config should be considered. It performed better in this metric than the (74, 80, 16.7, 620ish) config across all riders. The trend seems to be that a slightly smaller trail with a larger rake and FC leads to a smoother ride, but at the cost of being further from the black line on average. The differences in these standard deviation values are difficult to put a cost to. Perhaps it is worth further investigation down the tracks of these two highlighted configurations.
